@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>雲端同步卡路里追蹤器</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 450px; margin: 30px auto; padding: 20px; background-color: #f4f7f6; color: #333; }
+        h2 { text-align: center; color: #2c3e50; margin-bottom: 5px; }
+        .date-header { text-align: center; color: #7f8c8d; margin-bottom: 25px; font-weight: bold; }
+        .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.08); margin-bottom: 20px; }
+        h4 { margin-top: 0; color: #34495e; border-bottom: 2px solid #ecf0f1; padding-bottom: 8px; }
+        .input-group { display: flex; gap: 10px; margin-bottom: 12px; }
+        input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 15px; }
+        input:focus { outline: none; border-color: #3498db; }
+        button { padding: 10px 15px; background-color: #3498db; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; transition: 0.2s; white-space: nowrap; }
+        button:hover { background-color: #2980b9; }
+        .btn-green { background-color: #27ae60; width: 100%; margin-top: 5px; }
+        .btn-green:hover { background-color: #219150; }
+        .weight-display { font-size: 1.1em; color: #e67e22; font-weight: bold; margin-top: 10px; }
+        ul { list-style: none; padding: 0; margin: 15px 0 0 0; }
+        li { background: #fdfdfd; margin-bottom: 8px; padding: 10px; display: flex; justify-content: space-between; border-radius: 6px; border-left: 4px solid #27ae60; border: 1px solid #eee; }
+        .total-section { font-size: 1.2em; font-weight: bold; text-align: right; margin-top: 15px; color: #2c3e50; }
+        .total-number { color: #e74c3c; font-size: 1.2em; }
+        .history-item { background: #fdfdfd; border: 1px solid #ddd; padding: 12px; border-radius: 8px; margin-bottom: 10px; font-size: 0.95em; }
+        .history-date { font-weight: bold; color: #2980b9; margin-bottom: 5px; }
+        #loading { text-align: center; color: #3498db; font-weight: bold; display: none; }
+    </style>
+</head>
+<body>
+
+    <h2>☁️ 雲端健康紀錄</h2>
+    <div class="date-header" id="currentDate">載入日期中...</div>
+    <div id="loading">📡 正在與雲端同步資料...</div>
+
+    <div class="card">
+        <h4>⚖️ 今日體重</h4>
+        <div class="input-group">
+            <input type="number" id="weightInput" step="0.1" placeholder="輸入體重 (公斤)">
+            <button id="saveWeightBtn">更新體重</button>
+        </div>
+        <div class="weight-display" id="weightDisplay">載入中...</div>
+    </div>
+
+    <div class="card">
+        <h4>🍽️ 今日飲食紀錄</h4>
+        <div class="input-group">
+            <input type="text" id="foodName" placeholder="食物名稱 (例: 拿鐵)">
+            <input type="number" id="calories" placeholder="卡路里" style="flex: 0.5;">
+        </div>
+        <button class="btn-green" id="addFoodBtn">+ 新增食物</button>
+        
+        <ul id="foodList"></ul>
+        <div class="total-section">今日總計: <span class="total-number" id="totalCalories">0</span> 大卡</div>
+    </div>
+
+    <div class="card">
+        <h4>📅 歷史總結</h4>
+        <div id="historyList">載入中...</div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getFirestore, doc, setDoc, getDocs, collection } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+        // ⚠️⚠️⚠️ 這裡必須替換成你在 Firebase 控制台拿到的設定碼 ⚠️⚠️⚠️
+        const firebaseConfig = {
+  apiKey: "AIzaSyD39TB3AoeFtSiHlJ09FiTNEXT1nYNzCM4",
+  authDomain: "mycalorieapp-1439a.firebaseapp.com",
+  databaseURL: "https://mycalorieapp-1439a-default-rtdb.firebaseio.com",
+  projectId: "mycalorieapp-1439a",
+  storageBucket: "mycalorieapp-1439a.firebasestorage.app",
+  messagingSenderId: "323231355282",
+  appId: "1:323231355282:web:e46e2b1dbd5573de00714b",
+  measurementId: "G-Y8XYCD9WMZ"
+        };
+
+        // 初始化 Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+
+        // 日期設定 (使用 YYYY-MM-DD 格式以符合資料庫規格)
+        const dateObj = new Date();
+        const todayStr = dateObj.toLocaleDateString('zh-TW'); // 顯示用
+        const docId = dateObj.toISOString().split('T')[0]; // 資料庫 ID 用 (例: 2026-07-03)
+        
+        document.getElementById('currentDate').innerText = `今天是：${todayStr}`;
+        const loadingStatus = document.getElementById('loading');
+
+        // 在記憶體中暫存今日資料
+        let todayData = { weight: null, foods: [], totalCalories: 0 };
+
+        // --- 核心功能：從雲端讀取資料 ---
+        async function loadData() {
+            loadingStatus.style.display = 'block';
+            try {
+                // 讀取歷史資料
+                const querySnapshot = await getDocs(collection(db, "healthRecords"));
+                const historyContainer = document.getElementById('historyList');
+                historyContainer.innerHTML = '';
+                
+                let records = [];
+                querySnapshot.forEach((doc) => {
+                    records.push({ id: doc.id, ...doc.data() });
+                    // 如果找到今天的資料，更新到記憶體
+                    if (doc.id === docId) {
+                        todayData = doc.data();
+                    }
+                });
+
+                // 渲染今日資料
+                renderToday();
+
+                // 渲染歷史資料 (排除今天，由新到舊排序)
+                records.sort((a, b) => new Date(b.id) - new Date(a.id));
+                let hasHistory = false;
+
+                records.forEach(d => {
+                    if (d.id === docId) return; // 略過今天
+                    hasHistory = true;
+                    const weightText = d.weight ? `${d.weight} kg` : '未記錄';
+                    historyContainer.innerHTML += `
+                        <div class="history-item">
+                            <div class="history-date">${d.id}</div>
+                            <div>⚖️ 體重: ${weightText} | 🍽️ 總熱量: <strong>${d.totalCalories}</strong> 大卡</div>
+                        </div>
+                    `;
+                });
+
+                if (!hasHistory) {
+                    historyContainer.innerHTML = '<div class="empty-msg" style="color:#95a5a6; font-size:0.9em; text-align:center;">尚無歷史紀錄。</div>';
+                }
+
+            } catch (error) {
+                console.error("讀取資料失敗: ", error);
+                alert("無法連線到雲端資料庫，請檢查網路或 Firebase 設定。");
+            }
+            loadingStatus.style.display = 'none';
+        }
+
+        // --- 核心功能：儲存資料到雲端 ---
+        async function saveToCloud() {
+            loadingStatus.style.display = 'block';
+            try {
+                await setDoc(doc(db, "healthRecords", docId), todayData);
+                renderToday();
+            } catch (error) {
+                console.error("儲存失敗: ", error);
+                alert("雲端存檔失敗！");
+            }
+            loadingStatus.style.display = 'none';
+        }
+
+        // 渲染今日畫面
+        function renderToday() {
+            const wDisplay = document.getElementById('weightDisplay');
+            wDisplay.innerText = todayData.weight ? `目前記錄：${todayData.weight} kg` : "今日尚未記錄體重";
+
+            const list = document.getElementById('foodList');
+            list.innerHTML = '';
+            todayData.foods.forEach(food => {
+                list.innerHTML += `<li><span>${food.name}</span> <span>${food.cal} 大卡</span></li>`;
+            });
+
+            document.getElementById('totalCalories').innerText = todayData.totalCalories;
+        }
+
+        // 綁定按鈕事件：儲存體重
+        document.getElementById('saveWeightBtn').addEventListener('click', () => {
+            const weightVal = parseFloat(document.getElementById('weightInput').value);
+            if (weightVal > 0) {
+                todayData.weight = weightVal;
+                document.getElementById('weightInput').value = '';
+                saveToCloud();
+            } else {
+                alert('請輸入有效的體重數值！');
+            }
+        });
+
+        // 綁定按鈕事件：新增食物
+        document.getElementById('addFoodBtn').addEventListener('click', () => {
+            const name = document.getElementById('foodName').value;
+            const cal = parseInt(document.getElementById('calories').value);
+
+            if (name.trim() !== '' && cal >= 0) {
+                todayData.foods.push({ name: name, cal: cal });
+                todayData.totalCalories += cal;
+                document.getElementById('foodName').value = '';
+                document.getElementById('calories').value = '';
+                saveToCloud();
+            } else {
+                alert('請輸入有效的食物名稱和卡路里！');
+            }
+        });
+
+        // 網頁載入時立刻從雲端抓取資料
+        loadData();
+    </script>
+</body>
+</html>
